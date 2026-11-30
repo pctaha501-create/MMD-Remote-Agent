@@ -72,3 +72,24 @@ jobs:
         with:
           name: mmd-remote-agent-windows-go
           path: mmd-remote-agent.exe
+
+  worker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify OAuth authorization-server metadata
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-delay 2 https://ssh.the-end.shop/.well-known/oauth-authorization-server -o auth.json
+          python3 -c "import json; d=json.load(open('auth.json')); assert d['issuer']=='https://ssh.the-end.shop'; assert d['authorization_endpoint']=='https://ssh.the-end.shop/authorize'; assert d['token_endpoint']=='https://ssh.the-end.shop/token'; assert 'S256' in d['code_challenge_methods_supported']"
+      - name: Verify protected-resource metadata
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-delay 2 https://ssh.the-end.shop/.well-known/oauth-protected-resource -o resource.json
+          python3 -c "import json; d=json.load(open('resource.json')); assert d['resource']=='https://ssh.the-end.shop/mcp'; assert d['authorization_servers']==['https://ssh.the-end.shop']"
+      - name: Verify MCP advertises OAuth when unauthenticated
+        run: |
+          status=$(curl --silent --show-error --retry 3 -D headers.txt -o mcp.json -w "%{http_code}" -X POST -H "content-type: application/json" --data "{}" https://ssh.the-end.shop/mcp)
+          test "$status" = "401"
+          grep -qi 'resource_metadata="https://ssh.the-end.shop/.well-known/oauth-protected-resource"' headers.txt
+      - name: Verify owner approval page is protected
+        run: |
+          status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" https://ssh.the-end.shop/admin/enrollments)
+          test "$status" = "303"
