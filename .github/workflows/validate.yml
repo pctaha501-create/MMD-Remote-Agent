@@ -1,0 +1,41 @@
+name: Agent and Worker validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile Python agents
+        run: python -m py_compile device_enrollment.py main.py linux_agent.py
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Check platform entry point
+        if: runner.os == 'Windows'
+        run: python main.py --help
+      - name: Check Linux entry point
+        if: runner.os == 'Linux'
+        run: python3 linux_agent.py --help
+
+  worker-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate Cloudflare Worker module syntax
+        run: node --input-type=module --check < worker/index.js

@@ -99,6 +99,13 @@ const oauthCors={"access-control-allow-origin":"*","access-control-allow-methods
 const origin=u.origin;
 const authServerMeta={issuer:origin,authorization_endpoint:origin+"/authorize",token_endpoint:origin+"/token",registration_endpoint:origin+"/register",response_types_supported:["code"],response_modes_supported:["query"],grant_types_supported:["authorization_code"],token_endpoint_auth_methods_supported:["none"],code_challenge_methods_supported:["S256"],scopes_supported:["mcp"]};
 const resourceMeta={resource:origin+"/mcp",authorization_servers:[origin],bearer_methods_supported:["header"],scopes_supported:["mcp"]};
+if(p==="/mcp"&&request.method==="POST"){
+ const token=bearer(request);
+ if(!token)return reply({error:"unauthorized",error_description:"Authenticate through OAuth 2.1 and PKCE."},401,{"www-authenticate":'Bearer resource_metadata="'+origin+'/.well-known/oauth-protected-resource"'});
+ const row=await env.DB.prepare("SELECT token_hash FROM mcp_access_tokens WHERE token_hash=? AND expires_at>? AND revoked_at IS NULL").bind(await hash(token),now).first();
+ if(!row)return reply({error:"invalid_token"},401,{"www-authenticate":'Bearer error="invalid_token", resource_metadata="'+origin+'/.well-known/oauth-protected-resource"'});
+ return mcp(request,env);
+}
 if((p==="/.well-known/oauth-authorization-server"||p==="/.well-known/oauth-authorization-server/")&&request.method==="GET")return reply(authServerMeta,200,oauthCors);
 if((p==="/.well-known/oauth-protected-resource"||p==="/.well-known/oauth-protected-resource/mcp"||p==="/mcp/.well-known/oauth-protected-resource")&&request.method==="GET")return reply(resourceMeta,200,oauthCors);
 if(["/register","/token"].includes(p)&&request.method==="OPTIONS")return new Response(null,{status:204,headers:oauthCors});

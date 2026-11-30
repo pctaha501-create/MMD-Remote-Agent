@@ -1,5 +1,9 @@
+import base64
+import contextlib
+import io
 import unittest
-from device_enrollment import ed25519_public_key, ed25519_sign
+
+from device_enrollment import ed25519_public_key, ed25519_sign, enroll_device
 
 
 class Ed25519CompatibilityTests(unittest.TestCase):
@@ -22,6 +26,42 @@ class Ed25519CompatibilityTests(unittest.TestCase):
             ed25519_public_key(b"short")
         with self.assertRaises(ValueError):
             ed25519_sign(b"short", b"message")
+
+    def test_full_enrollment_waits_for_owner_and_claims_token(self):
+        seed = bytes(range(32))
+        calls = []
+        status_checks = iter([
+            (200, {"status": "pending"}),
+            (200, {"status": "approved", "challenge": "claim-challenge"}),
+        ])
+
+        def fake_http(path, payload=None, token=None):
+            calls.append((path, payload))
+            if path == "/agent/enroll/start":
+                self.assertEqual(payload["public_key"], __import__("device_enrollment").b64url(ed25519_public_key(seed)))
+                return 200, {"enrollment_id": "enroll-123", "challenge": "start-challenge"}
+            if path == "/agent/enroll/complete":
+                proof = base64.urlsafe_b64decode(payload["signature"] + "==")
+                self.assertEqual(len(proof), 64)
+                return 200, {"ok": True}
+            if path == "/agent/enroll/status":
+                return next(status_checks)
+            if path == "/agent/enroll/claim":
+                proof = base64.urlsafe_b64decode(payload["signature"] + "==")
+                self.assertEqual(len(proof), 64)
+                return 200, {"device_id": "dev123", "device_token": "a" * 64}
+            raise AssertionError(path)
+
+        saved = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            token = enroll_device(fake_http, lambda: seed, saved.append, "linux")
+        self.assertEqual(token, "a" * 64)
+        self.assertEqual(saved, [])
+        self.assertEqual(
+            [x[0] for x in calls],
+            ["/agent/enroll/start", "/agent/enroll/complete",
+             "/agent/enroll/status", "/agent/enroll/status", "/agent/enroll/claim"],
+        )
 
 
 if __name__ == "__main__":
