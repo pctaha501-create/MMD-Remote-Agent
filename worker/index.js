@@ -221,7 +221,7 @@ if(p==="/agent/enroll/start"&&request.method==="POST"){
  let id,challenge;
  if(existing){
   id=existing.id;
-  if(existing.approved_at)return reply({enrollment_id:id,already_approved:true,device_id:existing.device_id||null});
+  if(existing.approved_at){if(existing.device_id){const active=await env.DB.prepare("SELECT id FROM devices WHERE id=? AND state!='deleted'").bind(existing.device_id).first();if(!active)return reply({error:"device_revoked"},403);let identityData={};try{identityData=JSON.parse(identity)}catch{};await env.DB.prepare("UPDATE devices SET identity_json=?,name=?,os=?,last_seen=? WHERE id=?").bind(identity,identityData.name||identityData.hostname||("Device "+existing.device_id.slice(0,6)),identityData.os||"unknown",now,existing.device_id).run();await env.DB.prepare("UPDATE device_enrollments SET identity_json=? WHERE id=?").bind(identity,id).run();}return reply({enrollment_id:id,already_approved:true,device_id:existing.device_id||null});}
   if(existing.device_id&&legacyDevice&&existing.device_id!==legacyDevice.id)return reply({error:"device_key_already_linked"},409);
   challenge=existing.challenge;
   if(existing.rejected_at||existing.expires_at<=now){
