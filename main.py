@@ -12,10 +12,12 @@ import textwrap
 import urllib.error
 import urllib.request
 from pathlib import Path
+from device_enrollment import enroll_device
 
 GATEWAY = "https://ssh.the-end.shop"
 APP_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "MMD-Remote-Agent"
 TOKEN_FILE = APP_DIR / "device.dat"
+KEY_FILE = APP_DIR / "device.key"
 POLL_SECONDS = 2
 MAX_COMMAND_SECONDS = 1800
 
@@ -57,6 +59,24 @@ def dpapi_unprotect(data: bytes) -> bytes:
         kernel32.LocalFree(result.pbData)
         if description:
             kernel32.LocalFree(description)
+
+def load_device_seed():
+    try:
+        return dpapi_unprotect(KEY_FILE.read_bytes())
+    except FileNotFoundError:
+        return None
+    except Exception:
+        try:
+            backup = KEY_FILE.with_name("device.key.corrupt." + time.strftime("%Y%m%d-%H%M%S"))
+            KEY_FILE.replace(backup)
+            print(f"\\n[!] Device key was unreadable; preserved backup: {backup}")
+        except Exception:
+            pass
+        return None
+
+def save_device_seed(seed: bytes):
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    KEY_FILE.write_bytes(dpapi_protect(seed))
 
 def http_json(path: str, method="POST", payload=None, token=None, timeout=25):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
@@ -114,23 +134,11 @@ def banner():
     print();panel("MMD  /  REMOTE AGENT",["SECURE MCP GATEWAY  ·  WINDOWS COMMAND BRIDGE",GATEWAY,"Commands require approval unless a limited auto-approval quota is explicitly enabled in the dashboard."],"cyan");print()
 
 def pair(previous_token=None):
-    code=f"{secrets.randbelow(100_000_000):08d}";secret=secrets.token_urlsafe(32)
-    panel("PAIR THIS WINDOWS DEVICE",["Open https://ssh.the-end.shop/ in your browser.","Enter the 8-digit code below. It expires in 3 minutes."],"blue")
-    print();print(paint("                 YOUR ONE-TIME PAIRING CODE","muted",True));print(paint("                    ┌──────────────────┐","cyan"));print(paint("                    │    "+code+"    │","white",True));print(paint("                    └──────────────────┘","cyan"));print()
-    status,data=http_json("/agent/pair/init",payload={"code":code,"secret":secret},token=previous_token)
-    if status!=200 or not isinstance(data,dict) or data.get("ok") is not True:
-        panel("PAIRING COULD NOT START",[f"Gateway response: HTTP {status}",json.dumps(data,ensure_ascii=False)],"red");raise SystemExit(1)
-    deadline=time.monotonic()+180
-    while time.monotonic()<deadline:
-        status,data=http_json("/agent/pair/complete",payload={"code":code,"secret":secret});token=data.get("device_token") if isinstance(data,dict) else None
-        if status==200 and isinstance(data,dict) and data.get("paired") is True and token:
-            APP_DIR.mkdir(parents=True,exist_ok=True);TOKEN_FILE.write_bytes(dpapi_protect(token.encode("utf-8")))
-            print(paint("  ✓ Device paired. Credential protected with Windows DPAPI.","green",True));return token
-        if status==202:time.sleep(2);continue
-        if status in (401,404,409,410):
-            panel("PAIRING FAILED",[f"Gateway response: HTTP {status}",json.dumps(data,ensure_ascii=False)],"red");raise SystemExit(1)
-        print(paint(f"  ! Pairing check returned HTTP {status}; retrying...","yellow"));time.sleep(3)
-    print(paint("  ✕ Pairing code expired. Run with --pair to try again.","red",True));raise SystemExit(1)
+    token = enroll_device(http_json, load_device_seed, save_device_seed, "windows")
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    TOKEN_FILE.write_bytes(dpapi_protect(token.encode("utf-8")))
+    print(paint("  ✓ Device approved. Credential protected with Windows DPAPI.", "green", True))
+    return token
 
 def load_token():
     try:
@@ -209,7 +217,7 @@ def resolve_approval(job, token, decision):
 def main(argv=None):
     global COLOR_ENABLED
     parser=argparse.ArgumentParser(description="MMD Remote Agent - secure Windows MCP command bridge")
-    parser.add_argument("--pair","--re-pair",dest="force_pair",action="store_true",help="revoke saved device and show a fresh 8-digit pairing code")
+    parser.add_argument("--pair","--re-pair",dest="force_pair",action="store_true",help="create a fresh cryptographic device enrollment")
     parser.add_argument("--no-color",action="store_true",help="disable terminal colors")
     args=parser.parse_args(argv);COLOR_ENABLED=not args.no_color
     if os.name!="nt":print("This runner currently supports Windows only.");return 1
@@ -224,7 +232,7 @@ def main(argv=None):
     elif token:print(paint("  ✓ Saved secure connection loaded.","green",True))
     else:token=pair()
     print();panel("AGENT ONLINE",["Gateway  : "+GATEWAY,"Security : Local PowerShell approval OR explicit dashboard quota","Status   : Waiting for MCP commands","Exit     : Ctrl+C"],"green")
-    print(paint("  Tip: run  python main.py --pair  to generate a new pairing code.","muted"));print();backoff=2
+    print(paint("  Tip: run  python main.py --pair  to re-enroll this device using its cryptographic key.","muted"));print();backoff=2
     while True:
         try:
             status,data=http_json("/agent/poll",payload={"os":"windows","version":"2.2.0-windows"},token=token,timeout=30)

@@ -11,11 +11,13 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from device_enrollment import enroll_device
 
 GATEWAY = "https://ssh.the-end.shop"
 POLL_SECONDS = 2
 CONFIG_DIR = Path.home() / ".config" / "mmd-remote-agent"
 TOKEN_FILE = CONFIG_DIR / "token"
+KEY_FILE = CONFIG_DIR / "device.key"
 TRANSIENT_HTTP = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530}
 PERMANENT_RESULT_HTTP = {400, 401, 403, 404, 409, 410, 422}
 
@@ -65,25 +67,26 @@ def load_token():
     except FileNotFoundError:
         return None
 
+def load_device_seed():
+    try:
+        seed = KEY_FILE.read_bytes()
+        return seed if len(seed) == 32 else None
+    except FileNotFoundError:
+        return None
+
+def save_device_seed(seed: bytes):
+    CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(CONFIG_DIR, 0o700)
+    fd = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(seed)
+    os.chmod(KEY_FILE, 0o600)
+
 def pair(previous_token=None):
-    code = f"{secrets.randbelow(100_000_000):08d}"
-    secret = secrets.token_urlsafe(32)
-    status, data = http_json("/agent/pair/init", {"code": code, "secret": secret}, previous_token)
-    if status != 200 or data.get("ok") is not True:
-        raise RuntimeError(f"Pairing init failed: HTTP {status} {data}")
-    print("\nMMD Remote Agent — Linux pairing")
-    print(f"Pairing code: {code}")
-    print("Enter this code in the website dashboard within 3 minutes.")
-    while True:
-        status, data = http_json("/agent/pair/complete", {"code": code, "secret": secret}, previous_token)
-        if status == 202:
-            time.sleep(POLL_SECONDS)
-            continue
-        if status == 200 and data.get("paired") is True and isinstance(data.get("device_token"), str):
-            save_token(data["device_token"])
-            print(f"Paired successfully. Device ID: {data.get('device_id')}")
-            return data["device_token"]
-        raise RuntimeError(f"Pairing failed: HTTP {status} {data}")
+    token = enroll_device(http_json, load_device_seed, save_device_seed, "linux")
+    save_token(token)
+    return token
+
 def approve_job(job, token):
     print("\n" + "=" * 68)
     print("COMMAND REQUIRES LOCAL APPROVAL")
@@ -107,7 +110,7 @@ def run_shell(command):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="MMD Remote Agent for Linux")
-    parser.add_argument("--pair", action="store_true", help="re-pair this Linux device")
+    parser.add_argument("--pair", action="store_true", help="re-enroll this Linux device with its cryptographic identity")
     args = parser.parse_args(argv)
     token = load_token()
     if args.pair:
