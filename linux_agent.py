@@ -115,10 +115,12 @@ def main(argv=None):
     token = load_token()
     if args.pair:
         token = pair(token)
-    elif token and load_device_seed() is None:
-        print("[*] Legacy device detected; upgrading its identity in place and preserving its history.")
-        token = pair(token)
-    elif not token:
+    elif token:
+        try:
+            token = pair(token)
+        except Exception as exc:
+            print(f"[!] Identity refresh unavailable; continuing with saved credential: {exc}")
+    else:
         token = pair()
     print(f"\nMMD Remote Agent ONLINE — Linux — {GATEWAY}")
     backoff = 2

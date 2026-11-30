@@ -226,15 +226,16 @@ def main(argv=None):
     except Exception:print("ERROR: Could not verify Administrator privileges.");return 1
     enable_terminal();banner();token=load_token()
     if args.force_pair:
-        print(paint("  Re-pair requested. Starting a fresh one-time pairing...","yellow"))
+        print(paint("  Checking secure device identity...","yellow"))
         try:token=pair(previous_token=token)
-        except Exception as exc:print(paint(f"  Re-pair failed; saved credential preserved: {exc}","red"));return 1
-    elif token and load_device_seed() is None:
-        print(paint("  Legacy device detected. Upgrading its identity in place; existing history is preserved.","yellow",True))
+        except Exception as exc:
+            if token:print(paint(f"  Identity refresh unavailable; continuing with saved credential: {exc}","yellow"))
+            else:print(paint(f"  Enrollment failed: {exc}","red"));return 1
+    elif token:
         try:token=pair(previous_token=token)
-        except Exception as exc:print(paint(f"  Secure upgrade failed; existing credential preserved: {exc}","red"));return 1
-    elif token:print(paint("  ✓ Saved secure connection loaded.","green",True))
-    else:token=pair()
+        except Exception as exc:print(paint(f"  Identity refresh unavailable; continuing with saved credential: {exc}","yellow"))
+    else:
+        token=pair()
     print();panel("AGENT ONLINE",["Gateway  : "+GATEWAY,"Security : Local PowerShell approval OR explicit dashboard quota","Status   : Waiting for MCP commands","Exit     : Ctrl+C"],"green")
     print(paint("  Tip: run  python main.py --pair  to re-enroll this device using its cryptographic key.","muted"));print();backoff=2
     while True:

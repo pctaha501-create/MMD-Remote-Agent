@@ -227,17 +227,20 @@ func main() {
     fmt.Println("Administrator: OK")
     token := loadSavedToken()
     a := newAgent(token)
-    seed := loadSeed()
-    if token == "" || len(seed) != ed25519.SeedSize {
-        if token != "" { fmt.Println("Legacy device detected; upgrading its identity in place.") }
-        var err error
-        token, err = a.enrollDevice(token)
-        if err != nil { fmt.Fprintln(os.Stderr, "ERROR:", err); os.Exit(2) }
+    refreshedToken, enrollErr := a.enrollDevice(token)
+    if enrollErr != nil {
+        if token == "" {
+            fmt.Fprintln(os.Stderr, "ERROR:", enrollErr)
+            os.Exit(2)
+        }
+        fmt.Println("Identity refresh unavailable; continuing with the existing credential:", enrollErr)
+    } else {
+        token = refreshedToken
         if err := saveToken(token); err != nil {
             fmt.Fprintln(os.Stderr, "WARNING: Could not securely save the device token:", err)
         }
         a.token = token
-    } else { fmt.Println("Saved secure connection found.") }
+    }
     ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
     defer stop()
     fmt.Println("Gateway:", gateway)
