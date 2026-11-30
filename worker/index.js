@@ -198,9 +198,16 @@ if((p==="/api/enrollments/approve"||p==="/api/enrollments/reject")&&request.meth
  const e=await env.DB.prepare("SELECT * FROM device_enrollments WHERE id=? AND verified_at IS NOT NULL AND approved_at IS NULL AND rejected_at IS NULL AND expires_at>?").bind(b.id,now).first();
  if(!e)return reply({error:"enrollment_not_found"},404);
  if(p.endsWith("/reject")){await env.DB.prepare("UPDATE device_enrollments SET rejected_at=?,session_id=? WHERE id=? AND rejected_at IS NULL").bind(now,s.id,e.id).run();return reply({ok:true,rejected:true});}
- const deviceId=(await hash(e.public_key)).slice(0,24),key=await crypto.subtle.importKey("raw",new TextEncoder().encode(env.AGENT_TOKEN),{name:"HMAC",hash:"SHA-256"},false,["sign"]),token=hex(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode("mmd-device:"+deviceId+":"+e.public_key)));
+ const deviceId=e.device_id||(await hash(e.public_key)).slice(0,24),key=await crypto.subtle.importKey("raw",new TextEncoder().encode(env.AGENT_TOKEN),{name:"HMAC",hash:"SHA-256"},false,["sign"]),token=hex(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode("mmd-device:"+deviceId+":"+e.public_key)));
  let identity={};try{identity=JSON.parse(e.identity_json)}catch{}
- await env.DB.prepare("INSERT OR IGNORE INTO devices(id,session_id,token_hash,state,paired_at,last_seen,version,name,os,public_key,identity_json,approved_at,enrollment_status) VALUES(?,?,?,'running',?,?,?, ?,?,?,?,?,'approved')").bind(deviceId,s.id,await hash(token),now,now,"3.0.0",identity.name||identity.hostname||("Device "+deviceId.slice(0,6)),identity.os||"unknown",e.public_key,e.identity_json,now).run();
+ const deviceName=identity.name||identity.hostname||("Device "+deviceId.slice(0,6)),deviceOS=identity.os||"unknown",tokenHash=await hash(token);
+ if(e.device_id){
+  const current=await env.DB.prepare("SELECT id FROM devices WHERE id=? AND state!='deleted'").bind(deviceId).first();
+  if(!current)return reply({error:"existing_device_not_found_or_deleted"},409);
+  await env.DB.prepare("UPDATE devices SET session_id=?,token_hash=?,state='running',last_seen=?,version=?,name=?,os=?,public_key=?,identity_json=?,approved_at=?,enrollment_status='approved' WHERE id=? AND state!='deleted'").bind(s.id,tokenHash,now,"3.0.0",deviceName,deviceOS,e.public_key,e.identity_json,now,deviceId).run();
+ }else{
+  await env.DB.prepare("INSERT OR IGNORE INTO devices(id,session_id,token_hash,state,paired_at,last_seen,version,name,os,public_key,identity_json,approved_at,enrollment_status) VALUES(?,?,?,'running',?,?,?, ?,?,?,?,?,'approved')").bind(deviceId,s.id,tokenHash,now,now,"3.0.0",deviceName,deviceOS,e.public_key,e.identity_json,now).run();
+ }
  await env.DB.prepare("UPDATE device_enrollments SET approved_at=?,device_id=?,session_id=? WHERE id=? AND approved_at IS NULL").bind(now,deviceId,s.id,e.id).run();
  return reply({ok:true,device_id:deviceId});
 }
@@ -209,21 +216,25 @@ if(p==="/agent/enroll/start"&&request.method==="POST"){
  let keyBytes;try{keyBytes=b64uBytes(pub)}catch{return reply({error:"invalid_public_key"},400)}
  if(keyBytes.length!==32||!b.identity||typeof b.identity!=="object")return reply({error:"invalid_enrollment"},400);
  const identity=JSON.stringify(b.identity);if(identity.length>8192)return reply({error:"identity_too_large"},413);
- const existing=await env.DB.prepare("SELECT id,challenge,expires_at,approved_at,rejected_at FROM device_enrollments WHERE public_key=?").bind(pub).first();
+ const legacyToken=bearer(request),legacyDevice=legacyToken?await env.DB.prepare("SELECT id,session_id FROM devices WHERE token_hash=? AND state!='deleted'").bind(await hash(legacyToken)).first():null;
+ const existing=await env.DB.prepare("SELECT id,challenge,expires_at,approved_at,rejected_at,device_id FROM device_enrollments WHERE public_key=?").bind(pub).first();
  let id,challenge;
  if(existing){
   id=existing.id;
-  if(existing.approved_at)return reply({enrollment_id:id,already_approved:true});
+  if(existing.approved_at)return reply({enrollment_id:id,already_approved:true,device_id:existing.device_id||null});
+  if(existing.device_id&&legacyDevice&&existing.device_id!==legacyDevice.id)return reply({error:"device_key_already_linked"},409);
   challenge=existing.challenge;
   if(existing.rejected_at||existing.expires_at<=now){
    challenge=random(32);
-   await env.DB.prepare("UPDATE device_enrollments SET identity_json=?,challenge=?,created_at=?,expires_at=?,verified_at=NULL,approved_at=NULL,rejected_at=NULL,device_id=NULL,claim_challenge=NULL,claim_expires_at=NULL,claimed_at=NULL,session_id=NULL WHERE id=?").bind(identity,challenge,now,now+900,id).run();
+   await env.DB.prepare("UPDATE device_enrollments SET identity_json=?,challenge=?,created_at=?,expires_at=?,verified_at=NULL,approved_at=NULL,rejected_at=NULL,device_id=COALESCE(?,device_id),claim_challenge=NULL,claim_expires_at=NULL,claimed_at=NULL,session_id=COALESCE(?,session_id) WHERE id=?").bind(identity,challenge,now,now+900,legacyDevice?.id||null,legacyDevice?.session_id||null,id).run();
+  }else if(legacyDevice&&!existing.device_id){
+   await env.DB.prepare("UPDATE device_enrollments SET device_id=?,session_id=? WHERE id=?").bind(legacyDevice.id,legacyDevice.session_id,id).run();
   }
  }else{
   id=random(16);challenge=random(32);
-  await env.DB.prepare("INSERT INTO device_enrollments(id,public_key,identity_json,challenge,created_at,expires_at,session_id) VALUES(?,?,?,?,?,?,NULL)").bind(id,pub,identity,challenge,now,now+900).run();
+  await env.DB.prepare("INSERT INTO device_enrollments(id,public_key,identity_json,challenge,created_at,expires_at,device_id,session_id) VALUES(?,?,?,?,?,?,?,?)").bind(id,pub,identity,challenge,now,now+900,legacyDevice?.id||null,legacyDevice?.session_id||null).run();
  }
- return reply({enrollment_id:id,challenge,already_approved:!!existing?.approved_at,expires_in:900});
+ return reply({enrollment_id:id,challenge,device_id:legacyDevice?.id||existing?.device_id||null,expires_in:900});
 }
 if(p==="/agent/enroll/complete"&&request.method==="POST"){
  const b=await parseBody(request),e=await env.DB.prepare("SELECT * FROM device_enrollments WHERE id=? AND rejected_at IS NULL AND expires_at>?").bind(b?.enrollment_id||"",now).first();
@@ -244,7 +255,7 @@ if(p==="/agent/enroll/status"&&request.method==="POST"){
 if(p==="/agent/enroll/claim"&&request.method==="POST"){
  const b=await parseBody(request),e=await env.DB.prepare("SELECT * FROM device_enrollments WHERE id=? AND approved_at IS NOT NULL AND rejected_at IS NULL AND claim_expires_at>?").bind(b?.enrollment_id||"",now).first();
  if(!e||!await verifyDeviceSignature(e.public_key,b?.signature,"mmd-claim|"+e.id+"|"+e.claim_challenge))return reply({error:"invalid_claim_proof"},401);
- const deviceId=(await hash(e.public_key)).slice(0,24),key=await crypto.subtle.importKey("raw",new TextEncoder().encode(env.AGENT_TOKEN),{name:"HMAC",hash:"SHA-256"},false,["sign"]),token=hex(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode("mmd-device:"+deviceId+":"+e.public_key)));
+ const deviceId=e.device_id||(await hash(e.public_key)).slice(0,24),key=await crypto.subtle.importKey("raw",new TextEncoder().encode(env.AGENT_TOKEN),{name:"HMAC",hash:"SHA-256"},false,["sign"]),token=hex(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode("mmd-device:"+deviceId+":"+e.public_key)));
  await env.DB.prepare("UPDATE device_enrollments SET claimed_at=? WHERE id=?").bind(now,e.id).run();
  return reply({device_id:deviceId,device_token:token,paired:true});
 }
