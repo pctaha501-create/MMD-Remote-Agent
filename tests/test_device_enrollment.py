@@ -36,7 +36,7 @@ class Ed25519CompatibilityTests(unittest.TestCase):
         ])
 
         def fake_http(path, payload=None, token=None):
-            calls.append((path, payload))
+            calls.append((path, payload, token))
             if path == "/agent/enroll/start":
                 self.assertEqual(payload["public_key"], __import__("device_enrollment").b64url(ed25519_public_key(seed)))
                 return 200, {"enrollment_id": "enroll-123", "challenge": "start-challenge"}
@@ -58,6 +58,8 @@ class Ed25519CompatibilityTests(unittest.TestCase):
         self.assertEqual(token, "a" * 64)
         self.assertEqual(saved, [])
         self.assertEqual(calls[0][1].get("public_key"), __import__("device_enrollment").b64url(ed25519_public_key(seed)))
+        self.assertEqual(calls[0][2], "legacy-device-token")
+        self.assertTrue(all(x[2] is None for x in calls[1:]))
         self.assertEqual(
             [x[0] for x in calls],
             ["/agent/enroll/start", "/agent/enroll/complete",
