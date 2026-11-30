@@ -127,7 +127,7 @@ def collect_identity(os_name: str | None = None) -> dict:
     return data
 
 
-def enroll_device(http_json, load_seed, save_seed, os_name: str | None = None) -> str:
+def enroll_device(http_json, load_seed, save_seed, os_name: str | None = None, existing_token: str | None = None) -> str:
     """Enroll a device, wait for owner approval, and claim its bearer credential."""
     seed = load_seed()
     if seed is None:
@@ -140,7 +140,7 @@ def enroll_device(http_json, load_seed, save_seed, os_name: str | None = None) -
     status, data = http_json(
         "/agent/enroll/start",
         payload={"public_key": public_text, "identity": identity},
-        token=None,
+        token=existing_token,
     )
     if status != 200 or not isinstance(data, dict) or not data.get("enrollment_id"):
         raise RuntimeError(f"Device enrollment could not start: HTTP {status} {data}")

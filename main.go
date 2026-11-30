@@ -78,12 +78,13 @@ func saveSeed(seed []byte) error {
     if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil { return err }
     return os.WriteFile(path, encrypted, 0600)
 }
-func (a *agent) requestPublic(ctx context.Context, path string, body any, out any) error {
+func (a *agent) requestPublic(ctx context.Context, path string, body any, out any, authToken string) error {
     raw, err := json.Marshal(body); if err != nil { return err }
     req, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway+path, bytes.NewReader(raw))
     if err != nil { return err }
     req.Header.Set("Accept", "application/json")
     req.Header.Set("Content-Type", "application/json")
+    if authToken != "" { req.Header.Set("Authorization", "Bearer "+authToken) }
     resp, err := a.client.Do(req); if err != nil { return err }
     defer resp.Body.Close()
     if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -107,7 +108,7 @@ func collectIdentity() map[string]any {
         "windows_version": strings.TrimSpace(string(version)), "agent": "MMD Remote Agent",
     }
 }
-func (a *agent) enrollDevice() (string, error) {
+func (a *agent) enrollDevice(existingToken string) (string, error) {
     seed := loadSeed()
     if len(seed) != ed25519.SeedSize {
         seed = make([]byte, ed25519.SeedSize)
@@ -123,7 +124,7 @@ func (a *agent) enrollDevice() (string, error) {
         AlreadyApproved bool `json:"already_approved"`
     }{}
     payload := map[string]any{"public_key": base64.RawURLEncoding.EncodeToString(publicKey), "identity": collectIdentity()}
-    if err := a.requestPublic(ctx, "/agent/enroll/start", payload, &start); err != nil { return "", err }
+    if err := a.requestPublic(ctx, "/agent/enroll/start", payload, &start, existingToken); err != nil { return "", err }
     if start.EnrollmentID == "" { return "", errors.New("gateway did not return an enrollment ID") }
     if start.Challenge != "" {
         message := []byte("mmd-enroll|" + start.EnrollmentID + "|" + start.Challenge)
@@ -132,7 +133,7 @@ func (a *agent) enrollDevice() (string, error) {
         if err := a.requestPublic(ctx, "/agent/enroll/complete", map[string]string{
             "enrollment_id": start.EnrollmentID,
             "signature": base64.RawURLEncoding.EncodeToString(proof),
-        }, &ack); err != nil { return "", err }
+        }, &ack, ""); err != nil { return "", err }
     }
     fmt.Println("Device identity created. Waiting for owner approval; no commands can run yet.")
     deadline := time.Now().Add(15*time.Minute)
@@ -141,7 +142,7 @@ func (a *agent) enrollDevice() (string, error) {
             Status string `json:"status"`
             Challenge string `json:"challenge"`
         }{}
-        if err := a.requestPublic(ctx, "/agent/enroll/status", map[string]string{"enrollment_id": start.EnrollmentID}, &status); err != nil {
+        if err := a.requestPublic(ctx, "/agent/enroll/status", map[string]string{"enrollment_id": start.EnrollmentID}, &status, ""); err != nil {
             if strings.Contains(err.Error(), "HTTP 410") { return "", errors.New("device enrollment expired; restart the agent") }
             return "", err
         }
@@ -156,7 +157,7 @@ func (a *agent) enrollDevice() (string, error) {
             err := a.requestPublic(ctx, "/agent/enroll/claim", map[string]string{
                 "enrollment_id": start.EnrollmentID,
                 "signature": base64.RawURLEncoding.EncodeToString(proof),
-            }, &result)
+            }, &result, "")
             if err == nil && result.DeviceToken != "" {
                 fmt.Println("Device approved and securely enrolled. Device ID:", result.DeviceID)
                 return result.DeviceToken, nil
@@ -226,9 +227,11 @@ func main() {
     fmt.Println("Administrator: OK")
     token := loadSavedToken()
     a := newAgent(token)
-    if token == "" {
+    seed := loadSeed()
+    if token == "" || len(seed) != ed25519.SeedSize {
+        if token != "" { fmt.Println("Legacy device detected; upgrading its identity in place.") }
         var err error
-        token, err = a.enrollDevice()
+        token, err = a.enrollDevice(token)
         if err != nil { fmt.Fprintln(os.Stderr, "ERROR:", err); os.Exit(2) }
         if err := saveToken(token); err != nil {
             fmt.Fprintln(os.Stderr, "WARNING: Could not securely save the device token:", err)
@@ -248,7 +251,7 @@ func main() {
             if strings.Contains(err.Error(), "HTTP 401") {
                 fmt.Println("The saved connection is no longer valid.")
                 clearSavedToken()
-                newToken, pairErr := a.enrollDevice()
+                newToken, pairErr := a.enrollDevice("")
                 if pairErr != nil { fmt.Fprintln(os.Stderr, "ERROR:", pairErr); return }
                 a.token = newToken
                 if saveErr := saveToken(newToken); saveErr != nil {

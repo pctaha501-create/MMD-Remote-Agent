@@ -64,7 +64,7 @@ Review the complete command before approving it. The agent makes outbound HTTPS 
 
 Each device has its own cryptographic identity, credential, command queue, and history. Connecting another computer does not remove existing devices.
 
-Existing devices paired before cryptographic enrollment remain valid as legacy devices; their database records and command history are preserved. They continue working with their existing credential until the owner explicitly re-enrolls them or revokes them.
+Existing devices paired before cryptographic enrollment are upgraded in place the first time the updated agent starts. It authenticates the enrollment request with its saved device token, then the owner approves the new key. The existing device ID, pairing date, command history, and record are preserved; the bearer token is rotated only after approval.
 
 ## MCP client setup
 

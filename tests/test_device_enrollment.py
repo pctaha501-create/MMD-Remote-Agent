@@ -54,9 +54,10 @@ class Ed25519CompatibilityTests(unittest.TestCase):
 
         saved = []
         with contextlib.redirect_stdout(io.StringIO()):
-            token = enroll_device(fake_http, lambda: seed, saved.append, "linux")
+            token = enroll_device(fake_http, lambda: seed, saved.append, "linux", "legacy-device-token")
         self.assertEqual(token, "a" * 64)
         self.assertEqual(saved, [])
+        self.assertEqual(calls[0][1].get("public_key"), __import__("device_enrollment").b64url(ed25519_public_key(seed)))
         self.assertEqual(
             [x[0] for x in calls],
             ["/agent/enroll/start", "/agent/enroll/complete",

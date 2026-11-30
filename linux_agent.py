@@ -83,7 +83,7 @@ def save_device_seed(seed: bytes):
     os.chmod(KEY_FILE, 0o600)
 
 def pair(previous_token=None):
-    token = enroll_device(http_json, load_device_seed, save_device_seed, "linux")
+    token = enroll_device(http_json, load_device_seed, save_device_seed, "linux", previous_token)
     save_token(token)
     return token
 
@@ -114,6 +114,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     token = load_token()
     if args.pair:
+        token = pair(token)
+    elif token and load_device_seed() is None:
+        print("[*] Legacy device detected; upgrading its identity in place and preserving its history.")
         token = pair(token)
     elif not token:
         token = pair()

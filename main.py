@@ -134,7 +134,7 @@ def banner():
     print();panel("MMD  /  REMOTE AGENT",["SECURE MCP GATEWAY  ·  WINDOWS COMMAND BRIDGE",GATEWAY,"Commands require approval unless a limited auto-approval quota is explicitly enabled in the dashboard."],"cyan");print()
 
 def pair(previous_token=None):
-    token = enroll_device(http_json, load_device_seed, save_device_seed, "windows")
+    token = enroll_device(http_json, load_device_seed, save_device_seed, "windows", previous_token)
     APP_DIR.mkdir(parents=True, exist_ok=True)
     TOKEN_FILE.write_bytes(dpapi_protect(token.encode("utf-8")))
     print(paint("  ✓ Device approved. Credential protected with Windows DPAPI.", "green", True))
@@ -229,6 +229,10 @@ def main(argv=None):
         print(paint("  Re-pair requested. Starting a fresh one-time pairing...","yellow"))
         try:token=pair(previous_token=token)
         except Exception as exc:print(paint(f"  Re-pair failed; saved credential preserved: {exc}","red"));return 1
+    elif token and load_device_seed() is None:
+        print(paint("  Legacy device detected. Upgrading its identity in place; existing history is preserved.","yellow",True))
+        try:token=pair(previous_token=token)
+        except Exception as exc:print(paint(f"  Secure upgrade failed; existing credential preserved: {exc}","red"));return 1
     elif token:print(paint("  ✓ Saved secure connection loaded.","green",True))
     else:token=pair()
     print();panel("AGENT ONLINE",["Gateway  : "+GATEWAY,"Security : Local PowerShell approval OR explicit dashboard quota","Status   : Waiting for MCP commands","Exit     : Ctrl+C"],"green")
