@@ -116,8 +116,7 @@ func (a *agent) enrollDevice() (string, error) {
     }
     privateKey := ed25519.NewKeyFromSeed(seed)
     publicKey := privateKey.Public().(ed25519.PublicKey)
-    ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-    defer cancel()
+    ctx := context.Background()
     start := struct {
         EnrollmentID string `json:"enrollment_id"`
         Challenge string `json:"challenge"`
