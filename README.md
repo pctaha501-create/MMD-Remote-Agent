@@ -74,4 +74,6 @@ Use the MCP endpoint:
 
 Connect through the client's standard OAuth sign-in flow. The gateway advertises OAuth authorization-server and protected-resource metadata, registers public clients dynamically, and requires PKCE with S256. Do not copy or share device credentials manually.
 
+Cloud-built packages are published as artifacts on each successful GitHub Actions run: Windows native Go executable, Windows Python package, and Linux Python package.
+
 The MCP tools let an authorized client list devices, run a command on a selected device, and retrieve the final job result. When more than one device is online, always specify the exact device_id.

@@ -29,6 +29,22 @@ jobs:
       - name: Check Linux entry point
         if: runner.os == 'Linux'
         run: python3 linux_agent.py --help
+      - name: Package Linux Python agent
+        if: runner.os == 'Linux'
+        run: tar -czf mmd-remote-agent-linux-python.tar.gz linux_agent.py device_enrollment.py README.md
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: mmd-remote-agent-linux-python
+          path: mmd-remote-agent-linux-python.tar.gz
+      - name: Package Windows Python agent
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path main.py,device_enrollment.py,README.md -DestinationPath mmd-remote-agent-windows-python.zip
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: mmd-remote-agent-windows-python
+          path: mmd-remote-agent-windows-python.zip
 
   worker-syntax:
     runs-on: ubuntu-latest
@@ -52,3 +68,7 @@ jobs:
           go test ./...
           go vet ./...
           go build -o mmd-remote-agent.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mmd-remote-agent-windows-go
+          path: mmd-remote-agent.exe
