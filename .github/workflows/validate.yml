@@ -39,3 +39,16 @@ jobs:
           node-version: "22"
       - name: Validate Cloudflare Worker module syntax
         run: node --input-type=module --check < worker/index.js
+
+  go-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test and compile Windows Go agent
+        run: |
+          go test ./...
+          go vet ./...
+          go build -o mmd-remote-agent.exe .

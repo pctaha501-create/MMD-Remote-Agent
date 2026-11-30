@@ -4,6 +4,11 @@ package main
 
 import (
     "bufio"
+    "crypto/ed25519"
+    "crypto/rand"
+    "encoding/base64"
+    "os/user"
+    "runtime"
     "bytes"
     "context"
     "encoding/json"
@@ -50,52 +55,122 @@ func saveToken(token string) error {
 func clearSavedToken() {
     path, err := tokenPath(); if err == nil { _ = os.Remove(path) }
 }
-func pairWithCode(code string) (string, error) {
-    body, err := json.Marshal(map[string]string{"code": code}); if err != nil { return "", err }
-    ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second); defer cancel()
-    req, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway+"/agent/pair", bytes.NewReader(body))
+func keyPath() (string, error) {
+    dir, err := os.UserConfigDir()
     if err != nil { return "", err }
+    return filepath.Join(dir, "MMD-Remote-Agent", "device.key"), nil
+}
+func loadSeed() []byte {
+    path, err := keyPath(); if err != nil { return nil }
+    encrypted, err := os.ReadFile(path); if err != nil { return nil }
+    seed, err := unprotect(encrypted)
+    if err != nil || len(seed) != ed25519.SeedSize {
+        backup := path + ".corrupt." + time.Now().Format("20060102-150405")
+        _ = os.Rename(path, backup)
+        return nil
+    }
+    return seed
+}
+func saveSeed(seed []byte) error {
+    if len(seed) != ed25519.SeedSize { return errors.New("invalid Ed25519 seed length") }
+    path, err := keyPath(); if err != nil { return err }
+    encrypted, err := protect(seed); if err != nil { return err }
+    if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil { return err }
+    return os.WriteFile(path, encrypted, 0600)
+}
+func (a *agent) requestPublic(ctx context.Context, path string, body any, out any) error {
+    raw, err := json.Marshal(body); if err != nil { return err }
+    req, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway+path, bytes.NewReader(raw))
+    if err != nil { return err }
     req.Header.Set("Accept", "application/json")
     req.Header.Set("Content-Type", "application/json")
-    resp, err := (&http.Client{Timeout: 20*time.Second}).Do(req)
-    if err != nil { return "", err }
+    resp, err := a.client.Do(req); if err != nil { return err }
     defer resp.Body.Close()
     if resp.StatusCode < 200 || resp.StatusCode >= 300 {
         data, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-        return "", fmt.Errorf("pairing failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(data)))
+        return fmt.Errorf("enrollment request failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(data)))
     }
-    var data map[string]any
-    if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&data); err != nil { return "", err }
-    token, _ := data["device_token"].(string)
-    paired, _ := data["paired"].(bool)
-    if !paired || token == "" { return "", errors.New("the server did not return a valid device token") }
-    return token, nil
+    if out != nil { return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out) }
+    return nil
 }
-func promptForCode() (string, error) {
-    reader := bufio.NewReader(os.Stdin)
-    for {
-        fmt.Print("Enter Connection Code: ")
-        line, err := reader.ReadString('\n')
-        if err != nil && len(line) == 0 { return "", err }
-        code := strings.TrimSpace(line)
-        valid := len(code) == 8
-        for _, ch := range code { if ch < '0' || ch > '9' { valid = false; break } }
-        if !valid {
-            fmt.Println("Please enter the 8-digit code shown on the website.")
-            if err != nil { return "", err }
-            continue
-        }
-        fmt.Println("Connecting to server...")
-        token, pairErr := pairWithCode(code)
-        if pairErr != nil {
-            fmt.Println("Connection failed:", pairErr)
-            fmt.Println("Generate a fresh code on the website and try again.")
-            if err != nil { return "", err }
-            continue
-        }
-        fmt.Println("Connection code accepted.")
-        return token, nil
+func collectIdentity() map[string]any {
+    hostname, _ := os.Hostname()
+    current, _ := user.Current()
+    whoami, _ := exec.Command("whoami").Output()
+    version, _ := exec.Command("cmd.exe", "/c", "ver").Output()
+    username := ""
+    if current != nil { username = current.Username }
+    return map[string]any{
+        "os": "windows", "name": hostname, "hostname": hostname,
+        "platform": "windows", "release": runtime.GOOS, "arch": runtime.GOARCH,
+        "user": username, "whoami": strings.TrimSpace(string(whoami)),
+        "windows_version": strings.TrimSpace(string(version)), "agent": "MMD Remote Agent",
     }
+}
+func (a *agent) enrollDevice() (string, error) {
+    seed := loadSeed()
+    if len(seed) != ed25519.SeedSize {
+        seed = make([]byte, ed25519.SeedSize)
+        if _, err := rand.Read(seed); err != nil { return "", err }
+        if err := saveSeed(seed); err != nil { return "", err }
+    }
+    privateKey := ed25519.NewKeyFromSeed(seed)
+    publicKey := privateKey.Public().(ed25519.PublicKey)
+    ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+    defer cancel()
+    start := struct {
+        EnrollmentID string `json:"enrollment_id"`
+        Challenge string `json:"challenge"`
+        AlreadyApproved bool `json:"already_approved"`
+    }{}
+    payload := map[string]any{"public_key": base64.RawURLEncoding.EncodeToString(publicKey), "identity": collectIdentity()}
+    if err := a.requestPublic(ctx, "/agent/enroll/start", payload, &start); err != nil { return "", err }
+    if start.EnrollmentID == "" { return "", errors.New("gateway did not return an enrollment ID") }
+    if start.Challenge != "" {
+        message := []byte("mmd-enroll|" + start.EnrollmentID + "|" + start.Challenge)
+        proof := ed25519.Sign(privateKey, message)
+        ack := map[string]any{}
+        if err := a.requestPublic(ctx, "/agent/enroll/complete", map[string]string{
+            "enrollment_id": start.EnrollmentID,
+            "signature": base64.RawURLEncoding.EncodeToString(proof),
+        }, &ack); err != nil { return "", err }
+    }
+    fmt.Println("Device identity created. Waiting for owner approval; no commands can run yet.")
+    deadline := time.Now().Add(15*time.Minute)
+    for time.Now().Before(deadline) {
+        status := struct {
+            Status string `json:"status"`
+            Challenge string `json:"challenge"`
+        }{}
+        if err := a.requestPublic(ctx, "/agent/enroll/status", map[string]string{"enrollment_id": start.EnrollmentID}, &status); err != nil {
+            if strings.Contains(err.Error(), "HTTP 410") { return "", errors.New("device enrollment expired; restart the agent") }
+            return "", err
+        }
+        if status.Status == "rejected" { return "", errors.New("the owner rejected this device") }
+        if status.Status == "approved" && status.Challenge != "" {
+            message := []byte("mmd-claim|" + start.EnrollmentID + "|" + status.Challenge)
+            proof := ed25519.Sign(privateKey, message)
+            result := struct {
+                DeviceID string `json:"device_id"`
+                DeviceToken string `json:"device_token"`
+            }{}
+            err := a.requestPublic(ctx, "/agent/enroll/claim", map[string]string{
+                "enrollment_id": start.EnrollmentID,
+                "signature": base64.RawURLEncoding.EncodeToString(proof),
+            }, &result)
+            if err == nil && result.DeviceToken != "" {
+                fmt.Println("Device approved and securely enrolled. Device ID:", result.DeviceID)
+                return result.DeviceToken, nil
+            }
+            if err != nil && (strings.Contains(err.Error(), "HTTP 401") || strings.Contains(err.Error(), "HTTP 410")) {
+                time.Sleep(2*time.Second)
+                continue
+            }
+            if err != nil { return "", err }
+        }
+        time.Sleep(2*time.Second)
+    }
+    return "", errors.New("owner approval timed out after 15 minutes")
 }
 func (a *agent) request(ctx context.Context, path string, body any, out any) error {
     var rd io.Reader
@@ -151,16 +226,16 @@ func main() {
     }
     fmt.Println("Administrator: OK")
     token := loadSavedToken()
+    a := newAgent(token)
     if token == "" {
         var err error
-        token, err = promptForCode()
+        token, err = a.enrollDevice()
         if err != nil { fmt.Fprintln(os.Stderr, "ERROR:", err); os.Exit(2) }
         if err := saveToken(token); err != nil {
             fmt.Fprintln(os.Stderr, "WARNING: Could not securely save the device token:", err)
-            fmt.Println("You may need to enter a new connection code next time.")
         }
+        a.token = token
     } else { fmt.Println("Saved secure connection found.") }
-    a := newAgent(token)
     ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
     defer stop()
     fmt.Println("Gateway:", gateway)
@@ -174,7 +249,7 @@ func main() {
             if strings.Contains(err.Error(), "HTTP 401") {
                 fmt.Println("The saved connection is no longer valid.")
                 clearSavedToken()
-                newToken, pairErr := promptForCode()
+                newToken, pairErr := a.enrollDevice()
                 if pairErr != nil { fmt.Fprintln(os.Stderr, "ERROR:", pairErr); return }
                 a.token = newToken
                 if saveErr := saveToken(newToken); saveErr != nil {

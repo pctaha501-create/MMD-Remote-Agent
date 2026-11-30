@@ -27,7 +27,12 @@ Open PowerShell as Administrator in this folder:
 
     python main.py
 
-The device private key and bearer credential are protected with Windows DPAPI. To request a fresh owner approval, run:
+Or build and run the native Go agent (also uses Windows DPAPI):
+
+    go build -o mmd-remote-agent.exe .
+    .\\mmd-remote-agent.exe
+
+The Python and Go device private keys and bearer credentials are protected with Windows DPAPI. To request a fresh owner approval, run:
 
     python main.py --pair
 
