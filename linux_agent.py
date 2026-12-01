@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """MMD Remote Agent for Linux (Ubuntu/Kali); standard library only."""
 from __future__ import annotations
 import argparse
@@ -87,6 +87,13 @@ def pair(previous_token=None):
     save_token(token)
     return token
 
+def resolve_approval(job, token, decision):
+    status, data = http_json("/agent/approval", {"id": job["id"], "decision": decision}, token)
+    if status != 200:
+        raise RuntimeError(f"Approval update failed: HTTP {status} {data}")
+    return data.get("approval_status", "pending")
+
+
 def approve_job(job, token):
     print("\n" + "=" * 68)
     print("COMMAND REQUIRES LOCAL APPROVAL")
@@ -94,10 +101,7 @@ def approve_job(job, token):
     print(job.get("command", ""))
     print("=" * 68)
     decision = "approve" if input("Type YES to execute; anything else rejects: ").strip() == "YES" else "reject"
-    status, data = http_json("/agent/approval", {"id": job["id"], "decision": decision}, token)
-    if status != 200:
-        raise RuntimeError(f"Approval update failed: HTTP {status} {data}")
-    return data.get("approval_status", "pending")
+    return resolve_approval(job, token, decision)
 
 def run_shell(command):
     try:
@@ -111,7 +115,11 @@ def run_shell(command):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="MMD Remote Agent for Linux")
     parser.add_argument("--pair", action="store_true", help="re-enroll this Linux device with its cryptographic identity")
+    parser.add_argument("--auto-approval", type=int, default=0, metavar="N", help="automatically approve the next N commands locally (0 disables this; quota resets on restart)")
     args = parser.parse_args(argv)
+    if args.auto_approval < 0:
+        parser.error("--auto-approval must be 0 or a positive integer")
+    auto_approval_remaining = args.auto_approval
     token = load_token()
     if args.pair:
         token = pair(token)
@@ -146,7 +154,14 @@ def main(argv=None):
                 continue
             approval = job.get("approval_status") or "pending"
             if approval == "pending":
-                approval = approve_job(job, token)
+                if auto_approval_remaining > 0:
+                    print(f"[!] Local auto-approval: approving command ({auto_approval_remaining} quota remaining before this command).", flush=True)
+                    approval = resolve_approval(job, token, "approve")
+                    if approval == "approved":
+                        auto_approval_remaining -= 1
+                        print(f"[+] Auto-approval quota remaining: {auto_approval_remaining}", flush=True)
+                else:
+                    approval = approve_job(job, token)
             if approval == "approved":
                 print(f"\n[+] Approved — executing with Bash — job {job_id}")
                 output, exit_code = run_shell(command)
