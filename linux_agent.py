@@ -38,18 +38,26 @@ def http_json(path: str, payload=None, token=None, timeout=25):
                 return response.status, json.loads(raw.decode("utf-8")) if raw else {}
         except urllib.error.HTTPError as exc:
             raw = exc.read(4096).decode("utf-8", "replace")
-            if exc.code in TRANSIENT_HTTP:
-                print(f"[!] Gateway HTTP {exc.code}; retry {attempt} in {backoff}s", flush=True)
+            if exc.code in TRANSIENT_HTTP and attempt < 5:
+                print(f"[!] Gateway HTTP {exc.code}; retry {attempt}/5 in {backoff}s", flush=True)
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 30)
                 continue
+            if exc.code in TRANSIENT_HTTP:
+                try:
+                    detail = json.loads(raw)
+                except Exception:
+                    detail = {"error": raw or str(exc)}
+                return exc.code, detail
             try:
                 detail = json.loads(raw)
             except Exception:
                 detail = {"error": raw or str(exc)}
             return exc.code, detail
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
-            print(f"[!] Connection/response error: {exc}; retry {attempt} in {backoff}s", flush=True)
+            if attempt >= 5:
+                raise RuntimeError(f"Gateway unavailable after {attempt} attempts: {exc}") from exc
+            print(f"[!] Connection/response error: {exc}; retry {attempt}/5 in {backoff}s", flush=True)
             time.sleep(backoff)
             backoff = min(backoff * 2, 30)
 
@@ -134,7 +142,7 @@ def main(argv=None):
     backoff = 2
     while True:
         try:
-            status, data = http_json("/agent/poll", {"os": "linux", "version": "2.2.0-linux"}, token, timeout=30)
+            status, data = http_json("/agent/poll", {"os": "linux", "version": "2.3.0-linux"}, token, timeout=30)
             if status == 401:
                 print("[!] Saved device token expired; starting secure re-pair.")
                 token = pair()
@@ -165,9 +173,14 @@ def main(argv=None):
             if approval == "approved":
                 print(f"\n[+] Approved — executing with Bash — job {job_id}")
                 output, exit_code = run_shell(command)
-            else:
+            elif approval == "rejected":
                 print(f"\n[-] Rejected — job {job_id}")
                 output, exit_code = "Execution rejected by approval policy.", 125
+            else:
+                raise RuntimeError(
+                    f"Gateway did not finalize approval for job {job_id}: {approval!r}; "
+                    "command was NOT executed"
+                )
             payload = {"id": job_id, "output": output, "exit_code": exit_code}
             attempt, delay = 0, 2
             while True:
