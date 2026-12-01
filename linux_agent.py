@@ -66,23 +66,22 @@ def http_json(path: str, payload=None, token=None, timeout=25):
         except urllib.error.HTTPError as exc:
             raw = exc.read(4096).decode("utf-8", "replace")
             if exc.code in TRANSIENT_HTTP:
-                print(paint(f"\n  ! Gateway temporarily returned HTTP {exc.code}; retrying attempt {attempt} in {backoff}s...", "yellow"), flush=True)
-                time.sleep(backoff)
-                backoff = min(backoff * 2, 30)
-                continue
-            if exc.code in TRANSIENT_HTTP:
+                detail = None
                 try:
                     detail = json.loads(raw)
                 except Exception:
                     detail = {"error": raw or str(exc)}
-                return exc.code, detail
+                print(paint(f"\n  ! {path} returned HTTP {exc.code}: {detail}; retrying attempt {attempt} in {backoff}s...", "yellow"), flush=True)
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 30)
+                continue
             try:
                 detail = json.loads(raw)
             except Exception:
                 detail = {"error": raw or str(exc)}
             return exc.code, detail
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
-            print(paint(f"\n  ! Gateway connection/response error: {exc}; retrying attempt {attempt} in {backoff}s...", "yellow"), flush=True)
+            print(paint(f"\n  ! {path} connection/response error: {exc}; retrying attempt {attempt} in {backoff}s...", "yellow"), flush=True)
             time.sleep(backoff)
             backoff = min(backoff * 2, 30)
 
@@ -250,6 +249,11 @@ def main(argv=None):
                     f"Gateway did not finalize approval for job {job_id}: {approval!r}; "
                     "command was NOT executed"
                 )
+            print(paint(f"\n  COMMAND FINISHED  ·  Job {job_id}  ·  Exit code {exit_code}", "green" if exit_code==0 else "yellow", True), flush=True)
+            if output.strip():
+                print(paint("  ── LOCAL COMMAND OUTPUT (shown before upload) ──", "muted"), flush=True)
+                print(output.rstrip(), flush=True)
+                print(paint("  ───────────────────────────────────────────────", "muted"), flush=True)
             payload = {"id": job_id, "output": output, "exit_code": exit_code}
             attempt, delay = 0, 2
             while True:

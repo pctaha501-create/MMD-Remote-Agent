@@ -372,10 +372,37 @@ const SETUP_PAGE = "<!doctype html><html lang=\"fa\" dir=\"rtl\"><head><meta cha
  const final=await env.DB.prepare("SELECT approval_status,approval_source FROM jobs WHERE id=? AND owner_session_id=?").bind(b.id,d.session_id,d.id).first();
  return reply({ok:true,approval_status:final.approval_status,approval_source:final.approval_source});
  }
- if(p==="/agent/result"&&request.method==="POST"){const d=await deviceFromToken(request,env),legacy=!d&&bearer(request)===env.AGENT_TOKEN;if(!d&&!legacy)return reply({error:"unauthorized"},401);const b=await parseBody(request);if(!b||typeof b.id!=="string"||typeof b.output!=="string")return reply({error:"bad request"},400);
- if(d){if(d.state!=="running")return reply({error:"device is unpaired"},401);const row=await env.DB.prepare("SELECT approval_status,approval_source FROM jobs WHERE id=? AND owner_session_id=? AND device_id=? AND status='running'").bind(b.id,d.session_id,d.id).first();if(!row)return reply({error:"job not found"},404);if(row.approval_status!=="approved"||!["local","auto"].includes(row.approval_source))return reply({error:"command requires approval"},403);if(row.approval_status==="rejected"&&b.exit_code!==125)return reply({error:"rejected command cannot report execution"},403);}
- await env.DB.prepare("UPDATE jobs SET status=?,output=?,exit_code=?,updated_at=? WHERE id=?").bind(b.exit_code===125?"rejected":"completed",b.output.slice(0,30000),Number.isInteger(b.exit_code)?b.exit_code:-1,now,b.id).run();if(d)await env.DB.prepare("DELETE FROM jobs WHERE device_id=? AND status IN ('completed','rejected','failed') AND id NOT IN (SELECT id FROM jobs WHERE device_id=? AND status IN ('completed','rejected','failed') ORDER BY created_at DESC LIMIT 50)").bind(d.id,d.id).run();return reply({ok:true});}
- if(p==="/"){const s=await browserSession(request,env,true);return new Response(PAGE,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'","referrer-policy":"no-referrer","x-content-type-options":"nosniff",...(s.cookie?{"set-cookie":s.cookie}:{})}});}
+ if(p==="/agent/result"&&request.method==="POST"){
+ let stage="authenticate";
+ try{
+  const d=await deviceFromToken(request,env),legacy=!d&&bearer(request)===env.AGENT_TOKEN;
+  if(!d&&!legacy)return reply({error:"unauthorized"},401);
+  stage="parse_body";
+  const b=await parseBody(request);
+  if(!b||typeof b.id!=="string"||typeof b.output!=="string")return reply({error:"bad request"},400);
+  if(d){
+   stage="validate_device_and_job";
+   if(d.state!=="running")return reply({error:"device is unpaired"},401);
+   const row=await env.DB.prepare("SELECT approval_status,approval_source FROM jobs WHERE id=? AND owner_session_id=? AND device_id=? AND status='running'").bind(b.id,d.session_id,d.id).first();
+   if(!row)return reply({error:"job not found"},404);
+   const rejected=b.exit_code===125&&row.approval_status==="rejected";
+   if(!rejected&&(row.approval_status!=="approved"||!["local","auto"].includes(row.approval_source)))return reply({error:"command requires approval"},403);
+  }
+  stage="persist_result";
+  const saved=await env.DB.prepare("UPDATE jobs SET status=?,output=?,exit_code=?,updated_at=? WHERE id=?").bind(b.exit_code===125?"rejected":"completed",b.output.slice(0,30000),Number.isInteger(b.exit_code)?b.exit_code:-1,now,b.id).run();
+  if(!saved.meta?.changes)return reply({error:"job_update_missing"},404);
+  if(d){
+   stage="prune_history";
+   await env.DB.prepare("DELETE FROM jobs WHERE device_id=? AND status IN ('completed','rejected','failed') AND id NOT IN (SELECT id FROM jobs WHERE device_id=? AND status IN ('completed','rejected','failed') ORDER BY created_at DESC LIMIT 50)").bind(d.id,d.id).run();
+  }
+  return reply({ok:true});
+ }catch(e){
+  console.error("agent_result_failed",stage,e?.name||"Error",String(e));
+  return reply({error:"result_upload_failed",stage,reason:e?.name||"Error"},500);
+ }
+}
+
+if(p==="/"){const s=await browserSession(request,env,true);return new Response(PAGE,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'","referrer-policy":"no-referrer","x-content-type-options":"nosniff",...(s.cookie?{"set-cookie":s.cookie}:{})}});}
  if(p.startsWith("/api/")){const s=await browserSession(request,env,false);if(!s)return reply({error:"session expired; reload the page"},401);
  if(p==="/api/devices"&&request.method==="GET"){const devices=await browserDevices(s,env);return reply({devices:devices.map(d=>({...d,online:d.state==="running"&&now-d.last_seen<45}))});}
  if(p==="/api/device-name"&&request.method==="POST"){const b=await parseBody(request),name=typeof b?.name==="string"?b.name.trim().slice(0,40):"";if(!name)return reply({error:"Device name required (1-40 chars)"},400);const d=await browserDevice(s,env,b.device_id);if(!d)return reply({error:"device not found"},404);await env.DB.prepare("UPDATE devices SET name=? WHERE id=? AND session_id=?").bind(name,d.id,s.id).run();return reply({ok:true,id:d.id,name});}
