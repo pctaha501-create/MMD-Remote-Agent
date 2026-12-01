@@ -89,6 +89,20 @@ jobs:
           status=$(curl --silent --show-error --retry 3 -D headers.txt -o mcp.json -w "%{http_code}" -X POST -H "content-type: application/json" --data "{}" https://ssh.the-end.shop/mcp)
           test "$status" = "401"
           grep -qi 'resource_metadata="https://ssh.the-end.shop/.well-known/oauth-protected-resource"' headers.txt
+      - name: Verify ChatGPT CIMD authorization request
+        run: |
+          status=$(curl --silent --show-error --get -o authorize.html -w "%{http_code}" \
+            --data-urlencode "response_type=code" \
+            --data-urlencode "client_id=https://chatgpt.com/oauth/v4hXCxDAzW-z/client.json" \
+            --data-urlencode "redirect_uri=https://chatgpt.com/connector/oauth/v4hXCxDAzW-z" \
+            --data-urlencode "scope=mcp" \
+            --data-urlencode "code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" \
+            --data-urlencode "code_challenge_method=S256" \
+            --data-urlencode "resource=https://ssh.the-end.shop/mcp" \
+            --data-urlencode "state=smoke-test" \
+            https://ssh.the-end.shop/authorize)
+          test "$status" = "200"
+          grep -q "ChatGPT" authorize.html
       - name: Verify legacy pairing-code endpoint is disabled
         run: |
           status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" -X POST -H "content-type: application/json" --data "{}" https://ssh.the-end.shop/agent/pair)
