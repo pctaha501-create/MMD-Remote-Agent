@@ -219,7 +219,11 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description="MMD Remote Agent - secure Windows MCP command bridge")
     parser.add_argument("--pair","--re-pair",dest="force_pair",action="store_true",help="create a fresh cryptographic device enrollment")
     parser.add_argument("--no-color",action="store_true",help="disable terminal colors")
+    parser.add_argument("--auto-approval", type=int, default=0, metavar="N", help="automatically approve the next N commands locally (0 disables this; quota resets on restart)")
     args=parser.parse_args(argv);COLOR_ENABLED=not args.no_color
+    if args.auto_approval < 0:
+        parser.error("--auto-approval must be 0 or a positive integer")
+    auto_approval_remaining = args.auto_approval
     if os.name!="nt":print("This runner currently supports Windows only.");return 1
     try:
         if not ctypes.windll.shell32.IsUserAnAdmin():print(paint("ERROR: Run this terminal as Administrator.","red",True));return 1
@@ -236,7 +240,7 @@ def main(argv=None):
         except Exception as exc:print(paint(f"  Identity refresh unavailable; continuing with saved credential: {exc}","yellow"))
     else:
         token=pair()
-    print();panel("AGENT ONLINE",["Gateway  : "+GATEWAY,"Security : Local PowerShell approval OR explicit dashboard quota","Status   : Waiting for MCP commands","Exit     : Ctrl+C"],"green")
+    print();panel("AGENT ONLINE",["Gateway  : "+GATEWAY,"Security : Local approval required unless a numeric local quota is set","Auto-approval quota: "+str(auto_approval_remaining),"Status   : Waiting for MCP commands","Exit     : Ctrl+C"],"green")
     print(paint("  Tip: run  python main.py --pair  to re-enroll this device using its cryptographic key.","muted"));print();backoff=2
     while True:
         try:
@@ -249,7 +253,15 @@ def main(argv=None):
             command=job.get("command");job_id=job.get("id")
             if not isinstance(command,str) or not command.strip() or not isinstance(job_id,str):print(paint("  ! Ignoring malformed job received from gateway.","yellow"));time.sleep(1);continue
             approval=job.get("approval_status") or "pending"
-            if approval=="pending":approval=resolve_approval(job,token,"approve" if approve(job) else "reject")
+            if approval=="pending":
+                if auto_approval_remaining > 0:
+                    print(paint(f"\n  ! Local auto-approval: approving command ({auto_approval_remaining} quota remaining before this command).", "yellow", True))
+                    approval=resolve_approval(job,token,"approve")
+                    if approval=="approved":
+                        auto_approval_remaining -= 1
+                        print(paint(f"  Auto-approval quota remaining: {auto_approval_remaining}", "muted"))
+                else:
+                    approval=resolve_approval(job,token,"approve" if approve(job) else "reject")
             if approval=="approved":print(paint("\n  ✓ Approved — executing in PowerShell...","green",True));output,exit_code=run_powershell(command)
             else:print(paint("\n  ✕ Rejected — command was not executed.","red",True));output,exit_code="Execution rejected by approval policy.",125
             payload={"id":job_id,"output":output,"exit_code":exit_code};sent=False
