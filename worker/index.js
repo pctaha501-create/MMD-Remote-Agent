@@ -127,9 +127,9 @@ if(p==="/mcp"&&request.method==="OPTIONS")return new Response(null,{status:204,h
 if(p==="/mcp"&&request.method==="GET")return new Response(null,{status:405,headers:{...oauthCors,"allow":"POST, OPTIONS"}});
 if(p==="/mcp"&&request.method==="POST"){
  const token=bearer(request);
- if(!token)return reply({error:"unauthorized",error_description:"Authenticate through OAuth 2.1 and PKCE."},401,{...oauthCors,"www-authenticate":'Bearer resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp", scope="mcp"'});
+ if(!token)return reply({error:"unauthorized",error_description:"Authenticate through OAuth 2.1 and PKCE."},401,{...oauthCors,"www-authenticate":'Bearer resource_metadata="'+origin+'/.well-known/oauth-protected-resource", scope="mcp"'});
  const row=await env.DB.prepare("SELECT token_hash,resource_uri FROM mcp_access_tokens WHERE token_hash=? AND expires_at>? AND revoked_at IS NULL").bind(await hash(token),now).first();
- if(!row||row.resource_uri!==resourceUri)return reply({error:"invalid_token",error_description:"The access token is expired or was not issued for this MCP resource."},401,{...oauthCors,"www-authenticate":'Bearer error="invalid_token", resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp", scope="mcp"'});
+ if(!row||row.resource_uri!==resourceUri)return reply({error:"invalid_token",error_description:"The access token is expired or was not issued for this MCP resource."},401,{...oauthCors,"www-authenticate":'Bearer error="invalid_token", resource_metadata="'+origin+'/.well-known/oauth-protected-resource", scope="mcp"'});
  return withMcpCors(await mcp(request,env));
 }
 if((p==="/.well-known/oauth-authorization-server"||p==="/.well-known/oauth-authorization-server/")&&request.method==="GET")return reply(authServerMeta,200,oauthCors);

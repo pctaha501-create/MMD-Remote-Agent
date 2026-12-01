@@ -89,6 +89,10 @@ jobs:
           status=$(curl --silent --show-error --retry 3 -D headers.txt -o mcp.json -w "%{http_code}" -X POST -H "content-type: application/json" --data "{}" https://ssh.the-end.shop/mcp)
           test "$status" = "401"
           grep -qi 'resource_metadata="https://ssh.the-end.shop/.well-known/oauth-protected-resource"' headers.txt
+      - name: Verify legacy pairing-code endpoint is disabled
+        run: |
+          status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" -X POST -H "content-type: application/json" --data "{}" https://ssh.the-end.shop/agent/pair)
+          test "$status" = "410"
       - name: Verify owner approval page is protected
         run: |
           status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" https://ssh.the-end.shop/admin/enrollments)
