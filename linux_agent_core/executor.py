@@ -22,6 +22,7 @@ def execute(command: str, timeout: int = MAX_SECONDS) -> tuple[str, int]:
         output = exc.stdout or ""
         if isinstance(output, bytes):
             output = output.decode("utf-8", "replace")
-        return (str(output) + "\nCommand timed out; process was terminated.", 124)[-MAX_OUTPUT:], 124
+        message = str(output) + "\nCommand timed out; process was terminated."
+        return message[-MAX_OUTPUT:], 124
     except OSError as exc:
         return f"Could not start Bash: {exc}", 127
