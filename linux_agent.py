@@ -15,6 +15,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from device_enrollment import enroll_device
+from agent_transport import http_json
 
 GATEWAY = "https://ssh.the-end.shop"
 POLL_SECONDS = 2
@@ -23,6 +24,7 @@ MAX_OUTPUT_CHARS = 30000
 CONFIG_DIR = Path.home() / ".config" / "mmd-remote-agent"
 TOKEN_FILE = CONFIG_DIR / "token"
 KEY_FILE = CONFIG_DIR / "device.key"
+PENDING_RESULT_FILE = CONFIG_DIR / "pending-result.json"
 TRANSIENT_HTTP = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530}
 PERMANENT_RESULT_HTTP = {400, 401, 403, 404, 409, 410, 422}
 
@@ -48,42 +50,7 @@ def banner():
     panel("MMD  /  REMOTE AGENT",["SECURE MCP GATEWAY  ·  LINUX COMMAND BRIDGE",GATEWAY,"Commands require approval unless a limited auto-approval quota is explicitly enabled."],"cyan")
     print()
 
-def http_json(path: str, payload=None, token=None, timeout=25):
-    data = None if payload is None else json.dumps(payload).encode("utf-8")
-    headers = {"Accept": "application/json"}
-    if data is not None:
-        headers["Content-Type"] = "application/json"
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    request = urllib.request.Request(GATEWAY + path, data=data, headers=headers, method="POST")
-    backoff, attempt = 2, 0
-    while True:
-        attempt += 1
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                raw = response.read(1024 * 1024)
-                return response.status, json.loads(raw.decode("utf-8")) if raw else {}
-        except urllib.error.HTTPError as exc:
-            raw = exc.read(4096).decode("utf-8", "replace")
-            if exc.code in TRANSIENT_HTTP:
-                detail = None
-                try:
-                    detail = json.loads(raw)
-                except Exception:
-                    detail = {"error": raw or str(exc)}
-                print(paint(f"\n  ! {path} returned HTTP {exc.code}: {detail}; retrying attempt {attempt} in {backoff}s...", "yellow"), flush=True)
-                time.sleep(backoff)
-                backoff = min(backoff * 2, 30)
-                continue
-            try:
-                detail = json.loads(raw)
-            except Exception:
-                detail = {"error": raw or str(exc)}
-            return exc.code, detail
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
-            print(paint(f"\n  ! {path} connection/response error: {exc}; retrying attempt {attempt} in {backoff}s...", "yellow"), flush=True)
-            time.sleep(backoff)
-            backoff = min(backoff * 2, 30)
+
 
 def save_token(token: str):
     CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -120,7 +87,7 @@ def pair(previous_token=None):
     return token
 
 def resolve_approval(job, token, decision):
-    status, data = http_json("/agent/approval", {"id": job["id"], "decision": decision}, token)
+    status, data = http_json("/agent/approval", payload={"id": job["id"], "decision": decision}, token=token)
     if status != 200:
         raise RuntimeError(f"Approval update failed: HTTP {status} {data}")
     return data.get("approval_status", "pending")
@@ -181,6 +148,61 @@ def run_shell(command):
     except Exception as exc:
         return f"Command execution error: {exc}",1
 
+def save_pending_result(payload):
+    """Durably store one finished command until the gateway acknowledges it."""
+    CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(CONFIG_DIR, 0o700)
+    temporary = PENDING_RESULT_FILE.with_suffix(".tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, separators=(",", ":"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, PENDING_RESULT_FILE)
+        os.chmod(PENDING_RESULT_FILE, 0o600)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def load_pending_result():
+    try:
+        payload = json.loads(PENDING_RESULT_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        backup = PENDING_RESULT_FILE.with_name(
+            "pending-result.corrupt-" + str(int(time.time())) + ".json"
+        )
+        try:
+            os.replace(PENDING_RESULT_FILE, backup)
+            print(f"[!] Preserved unreadable pending result as {backup}: {exc}")
+        except OSError:
+            pass
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get("id"), str) or not isinstance(payload.get("output"), str):
+        raise RuntimeError("Pending result file has an invalid structure; it was not deleted.")
+    return payload
+
+
+def clear_pending_result():
+    PENDING_RESULT_FILE.unlink(missing_ok=True)
+
+
+def deliver_pending_result(token):
+    payload = load_pending_result()
+    if payload is None:
+        return True
+    status, data = http_json("/agent/result", payload=payload, token=token, timeout=30)
+    if status == 200 and isinstance(data, dict) and data.get("ok") is True:
+        clear_pending_result()
+        print(paint(f"  ✓ Result delivered  ·  Job {payload['id']}", "green", True), flush=True)
+        return True
+    print(paint(f"  ! Result remains safely queued: HTTP {status} {data}", "yellow"), flush=True)
+    return False
+
+
 def main(argv=None):
     global COLOR_ENABLED
     parser = argparse.ArgumentParser(description="MMD Remote Agent - secure Linux MCP command bridge")
@@ -209,7 +231,12 @@ def main(argv=None):
     backoff = 2
     while True:
         try:
-            status, data = http_json("/agent/poll", {"os": "linux", "version": "2.4.0-linux"}, token, timeout=30)
+            if load_pending_result() is not None:
+                if not deliver_pending_result(token):
+                    time.sleep(backoff)
+                    continue
+                backoff = 2
+            status, data = http_json("/agent/poll", payload={"os": "linux", "version": "2.5.0-linux"}, token=token, timeout=30)
             if status == 401:
                 print("[!] Saved device token expired; starting secure re-pair.")
                 TOKEN_FILE.unlink(missing_ok=True)
@@ -254,22 +281,8 @@ def main(argv=None):
                 print(paint("  ── LOCAL COMMAND OUTPUT (shown before upload) ──", "muted"), flush=True)
                 print(output.rstrip(), flush=True)
                 print(paint("  ───────────────────────────────────────────────", "muted"), flush=True)
-            payload = {"id": job_id, "output": output, "exit_code": exit_code}
-            attempt, delay = 0, 2
-            while True:
-                attempt += 1
-                rs, result = http_json("/agent/result", payload, token, timeout=25)
-                if rs == 200 and isinstance(result, dict) and result.get("ok") is True:
-                    print(paint(f"  ✓ Result delivered  ·  Job {job_id}  ·  Exit code {exit_code}","green" if exit_code==0 else "yellow",True))
-                    if output.strip():
-                        print(paint("  ── COMMAND OUTPUT ──","muted")); print(output.rstrip()); print(paint("  ───────────────────","muted"))
-                    break
-                print(f"[!] Result upload attempt {attempt} failed: HTTP {rs}")
-                if rs in PERMANENT_RESULT_HTTP:
-                    print(paint("  CRITICAL: Result could not be uploaded. Keep this window open and check the connection.","red",True))
-                    break
-                time.sleep(delay)
-                delay = min(delay * 2, 30)
+            save_pending_result({"id": job_id, "output": output, "exit_code": exit_code})
+            deliver_pending_result(token)
         except KeyboardInterrupt:
             print(paint("\n  ● Agent disconnected safely.","muted"))
             return 0

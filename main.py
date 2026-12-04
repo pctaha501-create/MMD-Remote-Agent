@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from device_enrollment import enroll_device
+from agent_transport import http_json
 
 GATEWAY = "https://ssh.the-end.shop"
 APP_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "MMD-Remote-Agent"
@@ -78,38 +79,6 @@ def save_device_seed(seed: bytes):
     APP_DIR.mkdir(parents=True, exist_ok=True)
     KEY_FILE.write_bytes(dpapi_protect(seed))
 
-def http_json(path: str, method="POST", payload=None, token=None, timeout=25):
-    data = None if payload is None else json.dumps(payload).encode("utf-8")
-    headers = {"Accept": "application/json"}
-    if data is not None:
-        headers["Content-Type"] = "application/json"
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    request = urllib.request.Request(GATEWAY + path, data=data, headers=headers, method=method)
-    backoff = 2
-    attempt = 0
-    while True:
-        attempt += 1
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                raw = response.read(1024 * 1024)
-                return response.status, json.loads(raw.decode("utf-8")) if raw else {}
-        except urllib.error.HTTPError as exc:
-            raw = exc.read(4096).decode("utf-8", "replace")
-            if exc.code in (408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530):
-                print(f"\n[!] Gateway temporarily returned HTTP {exc.code}; retrying attempt {attempt} in {backoff}s...", flush=True)
-                time.sleep(backoff)
-                backoff = min(backoff * 2, 30)
-                continue
-            try:
-                detail = json.loads(raw)
-            except Exception:
-                detail = {"error": raw or str(exc)}
-            return exc.code, detail
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
-            print(f"\n[!] Gateway connection/response error: {exc}; retrying attempt {attempt} in {backoff}s...", flush=True)
-            time.sleep(backoff)
-            backoff = min(backoff * 2, 30)
 
 
 COLOR_ENABLED=True

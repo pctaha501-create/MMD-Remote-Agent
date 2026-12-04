@@ -1,6 +1,6 @@
 # MMD Remote Agent
 
-Cross-platform Windows and Linux agents for the private MCP gateway.
+Cross-platform Windows and Linux agents for the private MCP gateway. Both platforms share the same HTTPS transport and JSON protocol; shell execution and credential storage remain platform-specific.
 
 - Website: https://ssh.the-end.shop/
 - MCP endpoint: https://ssh.the-end.shop/mcp
@@ -44,7 +44,7 @@ Run:
 
     python3 linux_agent.py
 
-The private key and device token are stored under ~/.config/mmd-remote-agent/ with owner-only permissions (directory 0700, files 0600). To request a fresh owner approval, run:
+The private key and device token are stored under ~/.config/mmd-remote-agent/ with owner-only permissions (directory 0700, files 0600). Completed command results are also written to a private pending-result file and retained until the gateway acknowledges delivery. To request a fresh owner approval, run:
 
     python3 linux_agent.py --pair
 

@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Compile Python agents
-        run: python -m py_compile device_enrollment.py main.py linux_agent.py
+        run: python -m py_compile agent_transport.py device_enrollment.py main.py linux_agent.py
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
       - name: Check platform entry point
@@ -31,7 +31,7 @@ jobs:
         run: python3 linux_agent.py --help
       - name: Package Linux Python agent
         if: runner.os == 'Linux'
-        run: tar -czf mmd-remote-agent-linux-python.tar.gz linux_agent.py device_enrollment.py README.md
+        run: tar -czf mmd-remote-agent-linux-python.tar.gz linux_agent.py agent_transport.py device_enrollment.py README.md
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
@@ -39,7 +39,7 @@ jobs:
           path: mmd-remote-agent-linux-python.tar.gz
       - name: Package Windows Python agent
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path main.py,device_enrollment.py,README.md -DestinationPath mmd-remote-agent-windows-python.zip
+        run: Compress-Archive -Path main.py,agent_transport.py,device_enrollment.py,README.md -DestinationPath mmd-remote-agent-windows-python.zip
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
