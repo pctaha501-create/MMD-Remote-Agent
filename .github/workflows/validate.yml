@@ -2,7 +2,7 @@ name: Agent and Worker validation
 
 on:
   push:
-    branches: [main]
+    branches: [main, "rewrite/**"]
   pull_request:
     branches: [main]
 
@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Compile Python agents
-        run: python -m py_compile agent_transport.py device_enrollment.py main.py linux_agent.py
+        run: python -m py_compile agent_transport.py device_enrollment.py main.py linux_agent.py linux_agent_core/config.py linux_agent_core/transport.py linux_agent_core/approval.py linux_agent_core/executor.py linux_agent_core/journal.py linux_agent_core/runtime.py
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
       - name: Check platform entry point
@@ -31,7 +31,7 @@ jobs:
         run: python3 linux_agent.py --help
       - name: Package Linux Python agent
         if: runner.os == 'Linux'
-        run: tar -czf mmd-remote-agent-linux-python.tar.gz linux_agent.py agent_transport.py device_enrollment.py README.md
+        run: tar -czf mmd-remote-agent-linux-python.tar.gz linux_agent.py linux_agent_core agent_transport.py device_enrollment.py README.md
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
