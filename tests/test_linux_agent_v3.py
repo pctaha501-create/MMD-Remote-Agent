@@ -1,5 +1,6 @@
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ from linux_agent_core import config, journal
 from linux_agent_core.executor import execute
 from linux_agent_core.transport import http_json
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux Bash and filesystem semantics are required")
 class LinuxV3Tests(unittest.TestCase):
     def test_command_runner_returns_output_and_exit_code(self):
         output, code = execute("printf 'hello'; exit 7")
