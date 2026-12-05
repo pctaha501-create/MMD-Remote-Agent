@@ -17,8 +17,8 @@ def save_pending(value: dict) -> None:
 def clear_pending() -> None:
     config.remove(config.PENDING_FILE)
 
-def quarantine():
-    path = config.PENDING_FILE.with_name(f"rejected-result-{time.time_ns()}.json")
+def quarantine(prefix: str = "rejected-result"):
+    path = config.PENDING_FILE.with_name(f"{prefix}-{time.time_ns()}.json")
     config.PENDING_FILE.replace(path)
     return path
 

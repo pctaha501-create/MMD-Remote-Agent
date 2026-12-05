@@ -76,5 +76,36 @@ class LinuxV3Tests(unittest.TestCase):
         self.assertIn("hi", output)
         self.assertLess(time.monotonic() - started, 8)
 
+    def test_reset_upload_falls_back_to_shorter_output(self):
+        from linux_agent_core import runtime
+        def gateway(path, payload=None, **_kwargs):
+            if len(payload["output"]) > 4000:
+                raise ConnectionError("reset")
+            return 200, {"ok":True}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(config, "CONFIG_DIR", root), \
+                 mock.patch.object(config, "ACTIVE_FILE", root / "active.json"), \
+                 mock.patch.object(config, "PENDING_FILE", root / "pending.json"), \
+                 mock.patch.object(runtime, "http_json", side_effect=gateway) as call:
+                journal.save_pending({"id":"job-5", "output":"x" * 28000 + "END", "exit_code":0})
+                self.assertTrue(runtime.deliver("token"))
+                self.assertTrue(call.call_args.kwargs["payload"]["output"].endswith("END"))
+                self.assertEqual(len(list(root.glob("full-result-*.json"))), 1)
+                self.assertIsNone(journal.pending())
+
+    def test_result_is_kept_when_every_upload_fails(self):
+        from linux_agent_core import runtime
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(config, "CONFIG_DIR", root), \
+                 mock.patch.object(config, "PENDING_FILE", root / "pending.json"), \
+                 mock.patch.object(runtime, "http_json", side_effect=ConnectionError("offline")):
+                value = {"id":"job-6", "output":"x" * 28000, "exit_code":0}
+                journal.save_pending(value)
+                with self.assertRaises(ConnectionError):
+                    runtime.deliver("token")
+                self.assertEqual(journal.pending(), value)
+
 if __name__ == "__main__":
     unittest.main()
