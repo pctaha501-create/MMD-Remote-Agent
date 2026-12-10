@@ -13,13 +13,14 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from device_enrollment import enroll_device
-from agent_transport import http_json
+from agent_transport import http_json, upload_result, _save
 
 GATEWAY = "https://ssh.the-end.shop"
 APP_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "MMD-Remote-Agent"
 TOKEN_FILE = APP_DIR / "device.dat"
 KEY_FILE = APP_DIR / "device.key"
 POLL_SECONDS = 2
+PENDING_FILE = APP_DIR / "pending-result.json"
 MAX_COMMAND_SECONDS = 1800
 
 class DATA_BLOB(ctypes.Structure):
@@ -177,6 +178,21 @@ def approve(job):
             print(paint("  Selected: "+("YES" if selected==0 else "NO"),"green" if selected==0 else "red",True))
             return selected==0
 
+def deliver_pending(token):
+    """Upload the saved result. A failure never stops the agent from polling."""
+    try:
+        payload=json.loads(PENDING_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    except (OSError,ValueError):
+        PENDING_FILE.replace(PENDING_FILE.with_name("pending-result.corrupt-"+str(int(time.time()))+".json"));return True
+    outcome=upload_result(payload,token,APP_DIR)
+    if outcome=="retry":
+        print(paint("  ! Result could not be uploaded yet; it stays saved and will be retried.","yellow"),flush=True);return False
+    PENDING_FILE.unlink(missing_ok=True)
+    note={"delivered":"✓ Result delivered","shortened":"✓ Shortened result delivered (full copy saved in "+str(APP_DIR)+")","refused":"! Gateway refused the result; saved in "+str(APP_DIR)}[outcome]
+    print(paint(f"  {note}  ·  Job {payload['id']}","yellow" if outcome=="refused" else "green",True),flush=True);return True
+
 def resolve_approval(job, token, decision):
     status, data = http_json("/agent/approval", payload={"id": job.get("id"), "decision": decision}, token=token)
     if status != 200 or not isinstance(data, dict):
@@ -213,7 +229,8 @@ def main(argv=None):
     print(paint("  Tip: run  python main.py --pair  to re-enroll this device using its cryptographic key.","muted"));print();backoff=2
     while True:
         try:
-            status,data=http_json("/agent/poll",payload={"os":"windows","version":"2.2.0-windows"},token=token,timeout=30)
+            if PENDING_FILE.exists():deliver_pending(token)
+            status,data=http_json("/agent/poll",payload={"os":"windows","version":"2.2.1-windows"},token=token,timeout=30)
             if status==401:
                 print(paint("\n  ! Saved connection is no longer valid. Starting secure re-pairing...","yellow",True));TOKEN_FILE.unlink(missing_ok=True);token=pair();backoff=2;continue
             if status!=200:raise RuntimeError(f"Gateway HTTP {status}: {data}")
@@ -233,19 +250,10 @@ def main(argv=None):
                     approval=resolve_approval(job,token,"approve" if approve(job) else "reject")
             if approval=="approved":print(paint("\n  ✓ Approved — executing in PowerShell...","green",True));output,exit_code=run_powershell(command)
             else:print(paint("\n  ✕ Rejected — command was not executed.","red",True));output,exit_code="Execution rejected by approval policy.",125
-            payload={"id":job_id,"output":output,"exit_code":exit_code};sent=False
-            attempt=0;result_backoff=2
-            while True:
-                attempt+=1
-                rs,result=http_json("/agent/result",payload=payload,token=token,timeout=25)
-                if rs==200 and isinstance(result,dict) and result.get("ok") is True:sent=True;break
-                print(paint(f"  ! Result upload attempt {attempt} failed: HTTP {rs}; retrying in {result_backoff}s", "yellow"),flush=True)
-                if rs in (400,401,403,404,409,410,422):break
-                time.sleep(result_backoff);result_backoff=min(result_backoff*2,30)
-            if sent:
-                print(paint(f"  ✓ Result delivered  ·  Job {job_id}  ·  Exit code {exit_code}","green" if exit_code==0 else "yellow",True))
-                if output.strip():print(paint("  ── COMMAND OUTPUT ──","muted"));print(output.rstrip());print(paint("  ───────────────────","muted"))
-            else:print(paint("  CRITICAL: Result could not be uploaded. Keep this window open and check the connection.","red",True))
+            payload={"id":job_id,"output":output,"exit_code":exit_code}
+            _save(PENDING_FILE,payload)
+            if output.strip():print(paint("  ── COMMAND OUTPUT ──","muted"));print(output.rstrip());print(paint("  ───────────────────","muted"))
+            deliver_pending(token)
         except KeyboardInterrupt:print(paint("\n  ● Agent disconnected safely.","muted"));return 0
         except Exception as exc:print(paint(f"  ! Connection error: {exc}","red"),file=sys.stderr);print(paint(f"    Retrying in {backoff}s...","muted"),file=sys.stderr);time.sleep(backoff);backoff=min(backoff*2,30)
 
