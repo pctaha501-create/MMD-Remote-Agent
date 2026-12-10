@@ -10,7 +10,11 @@ from .executor import execute
 from .transport import http_json, GATEWAY
 
 POLL_SECONDS = 2
-VERSION = "3.0.0-linux"
+VERSION = "3.0.2-linux"
+# Retrying the same upload cannot fix these answers.
+PERMANENT_RESULT_HTTP = {400, 403, 404, 409, 410, 413, 422}
+# Output lengths to try, in order, when the connection drops during an upload.
+SHORT_OUTPUT_LIMITS = (8000, 2000, 0)
 
 def enroll(existing_token: str | None = None) -> str:
     token = enroll_device(http_json, config.read_seed, config.write_seed, "linux", existing_token)
@@ -27,14 +31,56 @@ def deliver(token: str) -> bool:
     value = journal.pending()
     if value is None:
         return True
-    status, data = http_json("/agent/result", payload=value, token=token, timeout=30)
+    try:
+        status, data = http_json("/agent/result", payload=value, token=token, timeout=30)
+    except ConnectionError as exc:
+        if deliver_shortened(value, token):
+            return True
+        raise exc
     if status == 200 and isinstance(data, dict) and data.get("ok") is True:
         journal.clear_pending()
         journal.finish()
         print(f"[+] Result acknowledged by gateway: {value['id']}", flush=True)
         return True
+    if status in PERMANENT_RESULT_HTTP:
+        set_aside(value, token, status, data)
+        return True
     print(f"[!] Result retained locally; gateway returned HTTP {status}: {data}", flush=True)
+    if status == 401:
+        enroll(token)
     return False
+
+def deliver_shortened(value: dict, token: str) -> bool:
+    """Some networks reset large uploads: send the end of the output instead."""
+    for limit in SHORT_OUTPUT_LIMITS:
+        if len(value["output"]) <= limit:
+            continue
+        tail = value["output"][-limit:] if limit else ""
+        short = {"id":value["id"], "exit_code":value["exit_code"],
+                 "output":"[Output shortened because the upload failed. The full result is saved on the device.]\n" + tail}
+        try:
+            status, data = http_json("/agent/result", payload=short, token=token, timeout=30)
+        except ConnectionError:
+            continue
+        if status == 200 and isinstance(data, dict) and data.get("ok") is True:
+            path = journal.quarantine("full-result")
+            journal.finish()
+            print(f"[+] Shortened result delivered: {value['id']}; full copy saved to {path}", flush=True)
+            return True
+        break
+    return False
+
+def set_aside(value: dict, token: str, status: int, data) -> None:
+    """Keep a refused result on disk so it cannot stop the agent from polling."""
+    path = journal.quarantine()
+    journal.finish()
+    print(f"[!] Gateway refused result {value['id']} (HTTP {status}: {str(data)[:300]}); saved to {path}", file=sys.stderr, flush=True)
+    notice = {"id":value["id"], "exit_code":value["exit_code"],
+              "output":f"The gateway refused the command output (HTTP {status}). It is saved on the device: {path.name}"}
+    try:
+        http_json("/agent/result", payload=notice, token=token, timeout=30)
+    except Exception as exc:
+        print(f"[!] Could not report the refused result: {exc}", file=sys.stderr, flush=True)
 
 def process_job(job: dict, token: str, quota: int) -> int:
     job_id, command = job.get("id"), job.get("command")
@@ -92,6 +138,7 @@ def run(args) -> int:
         try:
             if journal.pending() is not None:
                 if not deliver(token):
+                    token = config.read_token() or token
                     time.sleep(backoff)
                     backoff = min(backoff * 2, 30)
                     continue

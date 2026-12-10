@@ -1,5 +1,6 @@
 """Crash-safe one-job journal and result outbox."""
 from __future__ import annotations
+import time
 from . import config
 
 def pending() -> dict | None:
@@ -15,6 +16,11 @@ def save_pending(value: dict) -> None:
 
 def clear_pending() -> None:
     config.remove(config.PENDING_FILE)
+
+def quarantine(prefix: str = "rejected-result"):
+    path = config.PENDING_FILE.with_name(f"{prefix}-{time.time_ns()}.json")
+    config.PENDING_FILE.replace(path)
+    return path
 
 def begin(job_id: str) -> None:
     config.write_json(config.ACTIVE_FILE, {"id":job_id, "state":"executing"})
